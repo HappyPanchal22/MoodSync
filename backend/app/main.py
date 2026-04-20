@@ -12,7 +12,7 @@ This file does four things:
 1. Creates the FastAPI application instance
 2. Configures middleware (CORS, logging, error handling)
 3. Sets up startup/shutdown events (DB connection, Redis connection)
-4. Registers API route handlers
+4. Registers API route handlers 
 """
 
 from contextlib import asynccontextmanager
@@ -26,6 +26,7 @@ import time
 
 from app.core.config import get_settings
 from app.core.database import engine, Base
+from app.api.routes.songs import router as songs_router
 
 
 settings = get_settings()
@@ -47,7 +48,7 @@ async def lifespan(app: FastAPI):
     and the code after "yield" runs on shutdown. Python guarantees
     the shutdown code runs even if the app crashes. This prevents
     resource leaks (connections that stay open forever).
-
+    
     """
     # --- STARTUP ---
     logger.info("Starting MoodSync API...")
@@ -110,7 +111,7 @@ app = FastAPI(
     docs_url="/docs" if settings.debug else None,
     redoc_url="/redoc" if settings.debug else None,
     # docs_url and redoc_url: FastAPI auto-generates interactive API docs.
-    # /docs = Swagger UI, /redoc = ReDoc. Disabled in production
+    # /docs = Swagger UI, /redoc = ReDoc.
     # (debug=False) because you don't want to expose your API structure
     # to the public. In dev, these are invaluable for testing.
 )
@@ -135,6 +136,15 @@ app.add_middleware(
 # "it's okay, localhost:3000 is allowed to call my API."
 # Without this, your frontend gets a CORS error and can't fetch data.
 
+# ============================================
+# Register API Routers
+# ============================================
+app.include_router(songs_router)
+# This mounts all endpoints from songs.py under /api/songs/
+# FastAPI's include_router is like "plugging in" a module.
+# Each feature (songs, users, recommendations) gets its own router file,
+# and main.py just wires them together. Clean separation.
+
 
 @app.middleware("http")
 async def request_logging_middleware(request: Request, call_next):
@@ -146,6 +156,8 @@ async def request_logging_middleware(request: Request, call_next):
     2. Passes the request to the actual route handler
     3. Records the end time
     4. Logs the request method, path, status code, and duration
+    
+    
     
     """
     start_time = time.time()
