@@ -16,8 +16,7 @@ services:
   db:
     image: postgres:16-alpine
     # WHY alpine? It's a minimal Linux distro (~5MB vs ~100MB for full).
-    # Same PostgreSQL, smaller download. "Alpine" is an interview keyword -
-    # it shows you think about image size in production.
+    # Same PostgreSQL, smaller download.
     container_name: moodsync-db
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
@@ -69,9 +68,6 @@ services:
     # By default Redis is purely in-memory - data vanishes on restart.
     # AOF logs every write operation to disk, so Redis can rebuild state
     # after a restart. It's slower than the default but safer.
-    # Interview Q: "What persistence strategy does your Redis use?"
-    # Answer: "AOF for durability in dev. In production, I'd use RDB snapshots
-    # for periodic backups + AOF for point-in-time recovery."
 
   # ============================================
   # FastAPI Backend
@@ -110,8 +106,7 @@ services:
     # uvicorn is the ASGI server that runs our FastAPI app.
     # --host 0.0.0.0: Listen on all interfaces (needed inside Docker).
     # --port 8000: Which port to serve on.
-    # --reload: Watch for file changes and restart automatically (dev only).
-    # In production, you'd remove --reload and add --workers 4.
+    # --reload: Watch for file changes and restart automatically.
 
 # ============================================
 # Named Volumes

@@ -12,7 +12,7 @@ This file does four things:
 1. Creates the FastAPI application instance
 2. Configures middleware (CORS, logging, error handling)
 3. Sets up startup/shutdown events (DB connection, Redis connection)
-4. Registers API route handlers (coming in Day 3-4)
+4. Registers API route handlers
 """
 
 from contextlib import asynccontextmanager
@@ -47,11 +47,7 @@ async def lifespan(app: FastAPI):
     and the code after "yield" runs on shutdown. Python guarantees
     the shutdown code runs even if the app crashes. This prevents
     resource leaks (connections that stay open forever).
-    
-    Interview: "I used FastAPI's lifespan context manager for deterministic
-    resource management. Database tables are created on startup using
-    SQLAlchemy's create_all, and all connections are properly closed on
-    shutdown to prevent resource leaks."
+
     """
     # --- STARTUP ---
     logger.info("Starting MoodSync API...")
@@ -151,12 +147,6 @@ async def request_logging_middleware(request: Request, call_next):
     3. Records the end time
     4. Logs the request method, path, status code, and duration
     
-    WHY? In production, this is how you detect slow endpoints.
-    "GET /api/recommendations took 2.3s" → investigate why.
-    
-    Interview: "I implemented request logging middleware that tracks
-    latency for every endpoint. This gave us visibility into P50/P95
-    response times and helped identify performance bottlenecks."
     """
     start_time = time.time()
     
@@ -189,8 +179,6 @@ async def global_exception_handler(request: Request, exc: Exception):
     or crashes the server. This ensures the client ALWAYS gets a
     structured JSON response, even when something goes wrong.
     
-    In production, you'd also send this to an error tracking service
-    like Sentry or Google Cloud Error Reporting.
     """
     logger.exception(f"Unhandled error on {request.method} {request.url.path}")
     return JSONResponse(
