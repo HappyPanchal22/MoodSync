@@ -1,33 +1,14 @@
 """
 app/services/song_service.py - Song Business Logic
 
-This service handles all database operations related to songs.
-It sits between the API layer and the database models.
-
-KEY PRINCIPLE: The song service doesn't know about Last.fm or HTTP.
-It receives normalized song data (plain dicts) and saves them to
-PostgreSQL. This means we can use the SAME service to ingest data
-from Last.fm, FMA, MusicBrainz, or any future source.
-
-DEDUPLICATION STRATEGY:
-Songs can come from multiple sources (top charts + multiple tags).
-"Bohemian Rhapsody" might appear in "rock", "classic", and "epic" tags.
-We deduplicate using (artist, title) as a composite unique identifier.
-Before inserting, we check if the song already exists and UPDATE
-instead of INSERT if it does. This is called "upsert" logic.
-
-INTERVIEW EXPLANATION:
-"The song service implements upsert logic using a composite key of
-(artist, title) for deduplication. When the same song arrives from
-multiple data sources, we merge the metadata — for example, combining
-tags from different sources into a unified tag list. This handles
-the progressive enrichment pattern where data arrives incrementally."
+Handles all database operations for songs. Sits between the API layer
+and the database models. Source-agnostic: accepts normalized song dicts
+from Last.fm, FMA, MusicBrainz, or any future data source.
 """
 
 from typing import Optional
-from uuid import UUID
 
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from loguru import logger
 
@@ -36,11 +17,11 @@ from app.models.models import Song, SongFeatures
 
 class SongService:
     """
-    Manages song CRUD operations and catalog building.
-    
-    All methods take an AsyncSession as parameter (dependency injection).
-    The session is created and managed by the route/script that calls us.
-    This keeps the service testable - in tests, we pass a test session.
+    Song CRUD operations and catalog management.
+
+    All methods accept an AsyncSession as a parameter so the caller
+    controls the session lifecycle. This makes the service independently
+    testable — pass a test session in tests, the real session in production.
     """
 
     @staticmethod
@@ -48,13 +29,8 @@ class SongService:
         db: AsyncSession, artist: str, title: str
     ) -> Optional[Song]:
         """
-        Look up a song by artist + title combination.
-        
-        Uses the composite index ix_songs_artist_title we defined
-        in models.py, so this query is fast even with millions of songs.
-        
-        We use func.lower() for case-insensitive matching because
-        Last.fm returns inconsistent casing: "the beatles" vs "The Beatles".
+        Look up a song by artist + title using the composite index.
+        Case-insensitive to handle inconsistent casing from external APIs.
         """
         result = await db.execute(
             select(Song).where(
@@ -67,28 +43,15 @@ class SongService:
     @staticmethod
     async def upsert_song(
         db: AsyncSession, song_data: dict
-    ) -> Song:
+    ) -> Optional[Song]:
         """
         Insert a new song or update an existing one.
-        
-        This is the CORE ingestion method. It handles:
-        1. Check if song already exists (by artist + title)
-        2. If exists → update with new data (merge tags, update playcount)
-        3. If new → create and insert
-        
-        WHY NOT use PostgreSQL's ON CONFLICT (native upsert)?
-        Because our merge logic is complex — we need to COMBINE tags
-        from different sources, not just overwrite. Python-side upsert
-        gives us that control. For simple overwrites, ON CONFLICT is better.
-        
-        Parameters:
-            db: Database session
-            song_data: Normalized song dict with keys:
-                title, artist, album, tags, duration_seconds,
-                playcount, listeners, url, musicbrainz_id
-                
-        Returns:
-            The created or updated Song object
+
+        Deduplicates on (artist, title). On conflict, merges tags from
+        all sources and fills in missing fields without overwriting
+        existing data. Popularity score is always updated to the latest value.
+
+        Returns None if title or artist is missing.
         """
         title = song_data.get("title", "").strip()
         artist = song_data.get("artist", "").strip()
@@ -97,24 +60,21 @@ class SongService:
             logger.warning(f"Skipping song with missing title or artist: {song_data}")
             return None
 
-        # Check for existing song
         existing = await SongService.find_by_artist_and_title(db, artist, title)
 
         if existing:
-            # UPDATE existing song — merge new data
             updated = False
 
-            # Merge tags (combine from multiple sources, remove duplicates)
+            # Merge tags from all sources, preserving insertion order
             new_tags = song_data.get("tags", [])
             if new_tags:
                 current_tags = existing.tags or []
-                # Combine and deduplicate, preserving order
                 merged = list(dict.fromkeys(current_tags + new_tags))
                 if merged != current_tags:
                     existing.tags = merged
                     updated = True
 
-            # Update fields only if new data is non-empty and different
+            # Fill in missing fields; never overwrite existing data
             if song_data.get("album") and not existing.album:
                 existing.album = song_data["album"]
                 updated = True
@@ -131,7 +91,7 @@ class SongService:
                 existing.lastfm_url = song_data["lastfm_url"]
                 updated = True
 
-            # Always update playcount/popularity to latest value
+            # Popularity score always reflects the most recent playcount
             playcount = song_data.get("playcount", 0)
             if playcount and playcount > (existing.popularity_score or 0):
                 existing.popularity_score = float(playcount)
@@ -141,8 +101,8 @@ class SongService:
                 logger.debug(f"Updated existing song: {artist} - {title}")
 
             return existing
+
         else:
-            # CREATE new song
             song = Song(
                 title=title,
                 artist=artist,
@@ -165,43 +125,34 @@ class SongService:
         return result.scalar()
 
     @staticmethod
-    async def get_songs_without_details(
+    async def get_songs_needing_enrichment(
         db: AsyncSession, limit: int = 100
     ) -> list[Song]:
         """
-        Find songs that were seeded but haven't been enriched yet.
-        
-        These are songs from chart/tag endpoints that only have
-        basic info (title, artist). We need to call track.getInfo
-        to get their full metadata (album, duration, tags, mbid).
-        
-        WHY this method exists: Progressive enrichment.
-        Step 1: Seed catalog quickly from charts/tags (fast, bulk)
-        Step 2: Enrich each song with detailed info (slow, per-track)
-        This two-step approach means the system is useful faster.
+        Returns songs seeded in Phase 1/2 that still need Phase 3 enrichment.
+
+        Filters on album and duration_seconds being NULL — the actual fields
+        Phase 3 provides. Tags are NOT used as the filter condition because
+        Phase 2 sets tags on every song it seeds, making tags an unreliable
+        indicator of enrichment status.
         """
         result = await db.execute(
             select(Song)
-            .where(Song.tags == None)  # noqa: E711 (SQLAlchemy requires == None)
+            .where(
+                or_(
+                    Song.album == None,            # noqa: E711
+                    Song.duration_seconds == None  # noqa: E711
+                )
+            )
             .limit(limit)
         )
-        # noqa comment: Python normally uses "is None", but SQLAlchemy
-        # overloads == to generate "WHERE tags IS NULL" in SQL.
-        # Using "is None" would compare Python object identity, not generate SQL.
         return list(result.scalars().all())
 
     @staticmethod
     async def get_all_songs(
         db: AsyncSession, limit: int = 100, offset: int = 0
     ) -> list[Song]:
-        """
-        Paginated fetch of all songs.
-        
-        WHY pagination? If we have 10,000 songs and load them all at once,
-        we consume massive memory. Pagination (limit + offset) lets us
-        process them in manageable chunks. This is how Google handles
-        large dataset queries internally.
-        """
+        """Paginated fetch of all songs, ordered by popularity descending."""
         result = await db.execute(
             select(Song)
             .order_by(Song.popularity_score.desc())
