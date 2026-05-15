@@ -7,6 +7,7 @@ from Last.fm, FMA, MusicBrainz, or any future data source.
 """
 
 from typing import Optional
+from uuid import UUID
 
 from sqlalchemy import select, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -160,3 +161,9 @@ class SongService:
             .offset(offset)
         )
         return list(result.scalars().all())
+
+    @staticmethod
+    async def get_by_id(db: AsyncSession, song_id: UUID) -> Optional[Song]:
+        """Fetch a single song by its UUID primary key."""
+        result = await db.execute(select(Song).where(Song.id == song_id))
+        return result.scalars().first()
