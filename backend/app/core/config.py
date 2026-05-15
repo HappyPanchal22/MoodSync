@@ -1,33 +1,19 @@
 """
 app/core/config.py - Application Configuration
 
-WHY THIS FILE EXISTS:
-Instead of scattering os.getenv() calls throughout the codebase,
-we centralize ALL configuration here. This gives us:
-1. Validation at startup (missing LASTFM_API_KEY? App won't start)
-2. Type safety (POSTGRES_PORT is always an int, never a string)
-3. Single source of truth (every config value lives in one place)
-4. Defaults for development (so you don't need 20 env vars to run locally)
-
-This uses pydantic-settings which automatically reads from environment
-variables and validates them against the type hints below.
+Centralizes all configuration. Every setting lives here — no scattered
+os.getenv() calls throughout the codebase. Pydantic-settings reads from
+environment variables and the .env file, validates types, and provides
+defaults for local development.
 """
 
-from pydantic_settings import BaseSettings
-from pydantic import Field
 from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
-    """
-    All application settings. Each field maps to an environment variable.
-    Example: app_name field reads APP_NAME from env.
-    
-    The model_config tells pydantic-settings to:
-    - Read from .env file
-    - env vars are case-insensitive
-    - Extra env vars are ignored (don't crash on unknown vars)
-    """
 
     # --- Application ---
     app_name: str = "MoodSync"
@@ -61,16 +47,15 @@ class Settings(BaseSettings):
     # --- CORS ---
     cors_origins: str = "http://localhost:3000,http://localhost:5173"
 
+    # --- Rate Limiting ---
+    rate_limit_requests: int = 60
+    rate_limit_window_seconds: int = 60
+
+    # --- Caching ---
+    cache_ttl_seconds: int = 300
+
     @property
     def cors_origins_list(self) -> list[str]:
-        """
-        Splits the comma-separated CORS_ORIGINS string into a list.
-        FastAPI's CORSMiddleware expects a list, not a string.
-        
-        WHY a property? Because env vars are always strings.
-        We store it as a string in .env (easy to edit) and convert
-        to a list here (what the code needs). Single Responsibility.
-        """
         return [origin.strip() for origin in self.cors_origins.split(",")]
 
     model_config = {
@@ -84,16 +69,7 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """
     Returns a cached Settings instance.
-    
-    WHY @lru_cache? Settings reads from .env file on disk.
-    Without caching, every function that needs config would re-read
-    the file. lru_cache ensures we read it once and reuse the object.
-    
-    This is also a DEPENDENCY INJECTION pattern used with FastAPI:
-        @app.get("/")
-        def home(settings: Settings = Depends(get_settings)):
-            ...
-    This makes testing easy - you can override get_settings
-    to inject test configuration.
+    @lru_cache ensures the .env file is read exactly once at startup,
+    not on every request.
     """
     return Settings()
