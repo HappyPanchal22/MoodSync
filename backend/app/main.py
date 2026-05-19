@@ -16,7 +16,7 @@ import time
 
 from app.core.config import get_settings
 from app.core.database import engine, Base
-from app.api.routes import auth, songs, users
+from app.api.routes import auth, listening, songs, users
 
 settings = get_settings()
 
@@ -105,6 +105,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(songs.router)
+app.include_router(listening.router)
 
 
 @app.get("/health", tags=["monitoring"])

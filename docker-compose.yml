@@ -1,55 +1,35 @@
 # docker-compose.yml
 # Defines the entire MoodSync development stack.
 # Run with: docker compose up --build
-#
-# WHY DOCKER COMPOSE?
-# Instead of installing PostgreSQL, Redis, and Python separately on your machine,
-# Docker Compose runs each as an isolated container. One command starts everything.
-# This guarantees the same environment on every developer's machine.
 
 services:
   # ============================================
   # PostgreSQL Database
   # ============================================
-  # This is our "source of truth" - all persistent data lives here.
-  # Users, songs, listening history, preferences.
   db:
     image: postgres:16-alpine
-    # WHY alpine? It's a minimal Linux distro (~5MB vs ~100MB for full).
-    # Same PostgreSQL, smaller download.
     container_name: moodsync-db
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
-    # These env vars are read from .env file automatically.
-    # PostgreSQL's official image uses them to create the DB on first start.
     ports:
       - "5432:5432"
-    # Maps container port 5432 to your machine's port 5432.
-    # This lets you connect with tools like pgAdmin or DBeaver for debugging.
     volumes:
       - postgres_data:/var/lib/postgresql/data
-    # CRITICAL: Without this volume, your data disappears when the container
-    # restarts. This "named volume" persists data to your host machine's disk.
-    # Think of it like mounting a USB drive into the container.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 5
-    # HEALTHCHECK: Docker pings PostgreSQL every 5 seconds to see if it's ready.
-    # Other services can wait for this using "depends_on: condition: service_healthy".
-    # Without this, your API might try to connect before the DB is ready → crash.
     restart: unless-stopped
-    # If the container crashes, Docker restarts it automatically.
-    # "unless-stopped" means it restarts on crashes but not if you manually stop it.
 
   # ============================================
-  # Redis Cache & Message Broker
+  # Redis — Cache, Rate Limiter, and Message Broker
   # ============================================
-  # Two jobs: (1) cache recommendations for fast re-access,
-  # (2) act as message broker for Celery async tasks.
+  # Database 0: caching and rate limiting (Day 4)
+  # Database 1: Celery task broker (Day 5)
+  # Database 2: Celery task results (Day 5)
   redis:
     image: redis:7-alpine
     container_name: moodsync-redis
@@ -64,16 +44,10 @@ services:
       retries: 5
     restart: unless-stopped
     command: redis-server --appendonly yes
-    # "--appendonly yes" enables AOF (Append-Only File) persistence.
-    # By default Redis is purely in-memory - data vanishes on restart.
-    # AOF logs every write operation to disk, so Redis can rebuild state
-    # after a restart. It's slower than the default but safer.
 
   # ============================================
   # FastAPI Backend
   # ============================================
-  # The main application server. Handles all HTTP requests,
-  # runs business logic, calls the ML module, talks to DB and Redis.
   api:
     build:
       context: ./backend
@@ -81,38 +55,61 @@ services:
     container_name: moodsync-api
     env_file:
       - .env
-    # Loads ALL variables from .env into the container's environment.
-    # This is how our Python code reads config via os.getenv().
     ports:
       - "8000:8000"
     volumes:
       - ./backend:/app
       - ./data:/app/data
-    # BIND MOUNTS (not named volumes): Maps your local folders directly
-    # into the container. When you edit code on your laptop, the container
-    # sees the changes instantly. This enables hot-reloading during dev.
-    # The data mount lets the API access downloaded datasets.
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
-    # CRITICAL: The API won't start until BOTH db and redis report healthy.
-    # Without "condition: service_healthy", Docker only waits for the
-    # container to START (not for PostgreSQL to be READY). Big difference -
-    # PostgreSQL takes a few seconds to initialize on first run.
     restart: unless-stopped
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
-    # uvicorn is the ASGI server that runs our FastAPI app.
-    # --host 0.0.0.0: Listen on all interfaces (needed inside Docker).
-    # --port 8000: Which port to serve on.
-    # --reload: Watch for file changes and restart automatically.
+
+  # ============================================
+  # Celery Worker — Background Task Processor
+  # ============================================
+  # This is a completely separate process from the API.
+  # It uses the same Docker image (same code, same dependencies)
+  # but runs a different command: celery worker instead of uvicorn.
+  #
+  # WHY same image? The worker needs access to app.worker.tasks,
+  # app.models, app.core — all the same application code.
+  # Building a separate image would duplicate everything.
+  #
+  # The worker watches Redis database 1 for tasks.
+  # When FastAPI pushes a task (e.g. process_listening_event.delay()),
+  # the worker picks it up and executes it here, independently.
+  celery_worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: moodsync-worker
+    env_file:
+      - .env
+    volumes:
+      - ./backend:/app
+      - ./data:/app/data
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=2
+    # -A app.worker.celery_app: which Celery app to use
+    # worker: run as a worker (not beat scheduler, not flower monitor)
+    # --loglevel=info: show task start/success/failure logs
+    # --concurrency=2: run 2 worker threads simultaneously
+    #   Why 2? Each ML task is CPU-heavy. More than 2 workers on a dev
+    #   machine would cause memory pressure. In production on GCP,
+    #   you'd scale this based on CPU cores available.
 
 # ============================================
 # Named Volumes
 # ============================================
-# Docker manages these on your host machine. They persist across
-# container restarts and rebuilds. Run "docker volume ls" to see them.
 volumes:
   postgres_data:
   redis_data:
