@@ -1,7 +1,9 @@
 // src/pages/Home.tsx
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useNavigate } from 'react-router-dom'
 import { songsApi } from '../api/songs'
+import { recommendationsApi } from '../api/recommendations'
 import { SongCard } from '../components/SongCard'
 import type { User } from '../types'
 
@@ -10,23 +12,57 @@ interface HomeProps {
 }
 
 export const Home = ({ user }: HomeProps) => {
+  const navigate = useNavigate()
   const [mood, setMood] = useState('')
   const [submittedMood, setSubmittedMood] = useState('')
   const [offset, setOffset] = useState(0)
 
-  const { data, isLoading, isError } = useQuery({
+  // Catalog query — always available, shows all songs
+  const catalogQuery = useQuery({
     queryKey: ['songs', offset],
     queryFn: () => songsApi.list(20, offset),
+    enabled: !submittedMood, // only run when NOT showing recommendations
   })
 
-  const songs = data?.songs ?? []
-  const total = data?.total ?? 0
+  // Recommendations query — only runs when a mood is submitted
+  const recsQuery = useQuery({
+    queryKey: ['recommendations', submittedMood],
+    queryFn: () => recommendationsApi.getByMood(submittedMood, 20),
+    enabled: !!submittedMood && !!user, // only when mood submitted AND logged in
+  })
 
   const handleMoodSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     if (!mood.trim()) return
+
+    // Require login for recommendations (our product decision)
+    if (!user) {
+      navigate('/login')
+      return
+    }
+
     setSubmittedMood(mood)
   }
+
+  const clearMood = () => {
+    setSubmittedMood('')
+    setMood('')
+  }
+
+  // Decide which data to show
+  const showingRecs = !!submittedMood
+  const isLoading = showingRecs ? recsQuery.isLoading : catalogQuery.isLoading
+  const isError = showingRecs ? recsQuery.isError : catalogQuery.isError
+
+  const songs = showingRecs
+    ? recsQuery.data?.songs ?? []
+    : catalogQuery.data?.songs ?? []
+
+  const total = showingRecs
+    ? recsQuery.data?.total ?? 0
+    : catalogQuery.data?.total ?? 0
+
+  const moodLabel = recsQuery.data?.mood_label
 
   return (
     <div className="min-h-screen bg-black text-white">
@@ -67,42 +103,54 @@ export const Home = ({ user }: HomeProps) => {
             </div>
           </form>
 
-          {submittedMood && (
-            <p className="mt-4 text-white/40 text-sm">
-              Showing songs for:{' '}
-              <span className="text-white/70">"{submittedMood}"</span>
-              <span className="text-white/30 ml-2">
-                (ML recommendations coming Day 7)
-              </span>
+          {!user && (
+            <p className="mt-4 text-white/30 text-sm">
+              Log in to unlock mood-based recommendations
             </p>
+          )}
+
+          {showingRecs && (
+            <div className="mt-6 flex items-center justify-center gap-3">
+              <p className="text-white/60 text-sm">
+                Matching mood:{' '}
+                <span className="text-white font-medium">"{submittedMood}"</span>
+                {moodLabel && (
+                  <span className="ml-2 text-xs bg-purple-500/20 text-purple-300 px-2 py-1 rounded-full">
+                    {moodLabel}
+                  </span>
+                )}
+              </p>
+              <button
+                onClick={clearMood}
+                className="text-white/40 hover:text-white text-sm underline"
+              >
+                Clear
+              </button>
+            </div>
           )}
         </div>
       </div>
 
-      {/* Song Catalog */}
+      {/* Song Grid */}
       <div className="max-w-6xl mx-auto px-6 pb-20">
         <div className="flex items-center justify-between mb-8">
           <div>
             <h2 className="text-xl font-semibold">
-              {submittedMood ? 'Songs for your mood' : 'Song Catalog'}
+              {showingRecs ? 'Your mood matches' : 'Song Catalog'}
             </h2>
             {total > 0 && (
               <p className="text-white/40 text-sm mt-1">
-                {total.toLocaleString()} songs available
+                {showingRecs
+                  ? `${total} songs matched to your mood`
+                  : `${total.toLocaleString()} songs available`}
               </p>
             )}
           </div>
-
-          {!user && (
-            <p className="text-white/30 text-sm">
-              Login to track listening history
-            </p>
-          )}
         </div>
 
         {isLoading && (
           <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-4">
-            {Array.from({ length: 20 }).map((_, i) => (
+            {Array.from({ length: 10 }).map((_, i) => (
               <div
                 key={i}
                 className="bg-white/5 rounded-2xl aspect-square animate-pulse"
@@ -114,43 +162,54 @@ export const Home = ({ user }: HomeProps) => {
         {isError && (
           <div className="text-center py-20">
             <p className="text-white/40">
-              Could not load songs. Make sure Docker is running on port 8000.
+              {showingRecs
+                ? 'Could not load recommendations. Please try again.'
+                : 'Could not load songs. Make sure Docker is running.'}
             </p>
           </div>
         )}
 
-        {songs.length > 0 && (
+        {!isLoading && !isError && songs.length > 0 && (
           <>
             <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-4">
-              {songs.map((song) => (
-                <SongCard
-                  key={song.id}
-                  song={song}
-                  mood={submittedMood}
-                  isLoggedIn={!!user}
-                />
+              {songs.map((song, index) => (
+                <div key={song.id} className="relative">
+                  {showingRecs && index < 3 && (
+                    <div className="absolute -top-2 -left-2 z-10 bg-purple-500 text-white text-xs font-bold w-6 h-6 rounded-full flex items-center justify-center">
+                      {index + 1}
+                    </div>
+                  )}
+                  <SongCard
+                    song={song}
+                    mood={submittedMood}
+                    isLoggedIn={!!user}
+                  />
+                </div>
               ))}
             </div>
 
-            <div className="flex items-center justify-center gap-4 mt-12">
-              <button
-                onClick={() => setOffset(Math.max(0, offset - 20))}
-                disabled={offset === 0}
-                className="px-6 py-3 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl text-sm disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-              >
-                Previous
-              </button>
-              <span className="text-white/40 text-sm">
-                {Math.floor(offset / 20) + 1} / {Math.ceil(total / 20)}
-              </span>
-              <button
-                onClick={() => setOffset(offset + 20)}
-                disabled={offset + 20 >= total}
-                className="px-6 py-3 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl text-sm disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-              >
-                Next
-              </button>
-            </div>
+            {/* Pagination only for catalog, not recommendations */}
+            {!showingRecs && (
+              <div className="flex items-center justify-center gap-4 mt-12">
+                <button
+                  onClick={() => setOffset(Math.max(0, offset - 20))}
+                  disabled={offset === 0}
+                  className="px-6 py-3 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl text-sm disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                >
+                  Previous
+                </button>
+                <span className="text-white/40 text-sm">
+                  {Math.floor(offset / 20) + 1} / {Math.ceil(total / 20)}
+                </span>
+                <button
+                  onClick={() => setOffset(offset + 20)}
+                  disabled={offset + 20 >= total}
+                  className="px-6 py-3 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl text-sm disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                >
+                  Next
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>
