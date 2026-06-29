@@ -1,0 +1,75 @@
+# .github/workflows/ci.yml
+# Continuous Integration pipeline for MoodSync.
+#
+# This runs automatically on GitHub every time you push code or open
+# a pull request. It spins up Postgres and Redis, installs dependencies,
+# and runs the full test suite. If any test fails, the push is flagged
+# with a red X.
+
+name: CI
+
+# When does this pipeline run?
+on:
+  push:
+    branches: ["**"]        # every branch
+  pull_request:
+    branches: [main]        # and every PR targeting main
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    # Spin up real Postgres and Redis for integration tests.
+    # These run as "service containers" alongside the test job.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: moodsync
+          POSTGRES_PASSWORD: moodsync_dev_password
+          POSTGRES_DB: moodsync_db
+        ports:
+          - 5432:5432
+        # Wait until Postgres is ready before running tests
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      # Step 1: Get the code
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # Step 2: Set up Python
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Step 3: Install dependencies
+      - name: Install dependencies
+        working-directory: ./backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # Step 4: Run the tests
+      - name: Run tests
+        working-directory: ./backend
+        env:
+          DATABASE_URL: postgresql+asyncpg://moodsync:moodsync_dev_password@localhost:5432/moodsync_db
+          REDIS_URL: redis://localhost:6379/0
+          JWT_SECRET_KEY: test-secret-key-for-ci
+        run: pytest

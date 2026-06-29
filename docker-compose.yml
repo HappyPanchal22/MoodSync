@@ -1,0 +1,115 @@
+# docker-compose.yml
+# Defines the entire MoodSync development stack.
+# Run with: docker compose up --build
+
+services:
+  # ============================================
+  # PostgreSQL Database
+  # ============================================
+  db:
+    image: postgres:16-alpine
+    container_name: moodsync-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ============================================
+  # Redis — Cache, Rate Limiter, and Message Broker
+  # ============================================
+  # Database 0: caching and rate limiting (Day 4)
+  # Database 1: Celery task broker (Day 5)
+  # Database 2: Celery task results (Day 5)
+  redis:
+    image: redis:7-alpine
+    container_name: moodsync-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+
+  # ============================================
+  # FastAPI Backend
+  # ============================================
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: moodsync-api
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+      - ./data:/app/data
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # ============================================
+  # Celery Worker — Background Task Processor
+  # ============================================
+  # This is a completely separate process from the API.
+  # It uses the same Docker image (same code, same dependencies)
+  # but runs a different command: celery worker instead of uvicorn.
+  #
+  # WHY same image? The worker needs access to app.worker.tasks,
+  # app.models, app.core — all the same application code.
+  # Building a separate image would duplicate everything.
+  #
+  # The worker watches Redis database 1 for tasks.
+  # When FastAPI pushes a task (e.g. process_listening_event.delay()),
+  # the worker picks it up and executes it here, independently.
+  celery_worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: moodsync-worker
+    env_file:
+      - .env
+    volumes:
+      - ./backend:/app
+      - ./data:/app/data
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=2
+    # -A app.worker.celery_app: which Celery app to use
+    # worker: run as a worker (not beat scheduler, not flower monitor)
+    # --loglevel=info: show task start/success/failure logs
+    # --concurrency=2: run 2 worker threads simultaneously
+    #   Why 2? Each ML task is CPU-heavy. More than 2 workers on a dev
+    #   machine would cause memory pressure. In production on GCP,
+    #   you'd scale this based on CPU cores available.
+
+# ============================================
+# Named Volumes
+# ============================================
+volumes:
+  postgres_data:
+  redis_data:
